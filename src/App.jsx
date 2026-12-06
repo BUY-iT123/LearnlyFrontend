@@ -180,7 +180,7 @@ function BookCover({ book, className = '' }) {
     'linear-gradient(160deg,var(--color-cover3Start),var(--color-cover3End))',
     'linear-gradient(160deg,var(--color-cover4Start),var(--color-cover4End))',
   ];
-  return <div className={cx('flex items-end overflow-hidden rounded-[var(--radius-cover)] p-[10px] font-bold leading-tight text-[var(--color-onAccent)]', className)} style={{ background: gradients[index] }}>{book?.cover_url ? <img src={apiUrl(book.cover_url)} crossOrigin="use-credentials" alt="" onError={() => request('/api/auth/session').catch(() => {})} className="h-full w-full object-cover"/> : book?.title}</div>;
+  return <div className={cx('relative flex items-end overflow-hidden rounded-[var(--radius-cover)] p-[10px] font-bold leading-tight text-[var(--color-onAccent)]', className)} style={{ background: gradients[index] }}>{book?.cover_url ? <img src={apiUrl(book.cover_url)} crossOrigin="use-credentials" alt={`Cover of ${book.title || 'book'}`} onError={() => request('/api/auth/session').catch(() => {})} className="absolute inset-0 h-full w-full object-contain"/> : book?.title}</div>;
 }
 function ErrorLine({ children }) {
   return children ? <div role="alert" className="flex items-start gap-[6px] text-[var(--size-small)]"><b aria-hidden="true">!</b><span>{children}</span></div> : null;
@@ -256,6 +256,7 @@ export default function App() {
   const [adminValues, setAdminValues] = useState({ email: '', password: '' });
   const [adminSession, setAdminSession] = useState(false);
   const [adminBooks, setAdminBooks] = useState([]);
+  const [editingBookId, setEditingBookId] = useState(null);
   const [buys, setBuys] = useState([]);
   const [bookForm, setBookForm] = useState({ title: '', author: '', description: '', price: '' });
   const [coverFile, setCoverFile] = useState(null);
@@ -297,8 +298,9 @@ export default function App() {
       if (path.startsWith('/admin')) {
         try {
           await request('/api/admin/session'); setAdminSession(true);
-          if (path === '/admin/books/new') setScreen('admin-add');
+          if (path === '/admin/books/new') { setEditingBookId(null); setScreen('admin-add'); }
           else if (path === '/admin/buys') { await loadBuys(); setScreen('admin-buys'); }
+          else if (/^\/admin\/books\/[^/]+\/edit$/.test(path)) { const list=await loadAdminBooks(); const id=decodeURIComponent(path.split('/')[3] || ''); const item=list.find(entry=>String(entry.id)===id); if(item){prepareBookEdit(item);setScreen('admin-add');}else setScreen('admin-books'); }
           else { await loadAdminBooks(); setScreen('admin-books'); }
         } catch { setAdminSession(false); setScreen('admin-login'); history.replaceState({},'', '/admin'); }
         return;
@@ -318,8 +320,9 @@ export default function App() {
         try {
           await request('/api/admin/session');
           setAdminSession(true);
-          if (location.pathname === '/admin/books/new') setScreen('admin-add');
+          if (location.pathname === '/admin/books/new') { setEditingBookId(null); setScreen('admin-add'); }
           else if (location.pathname === '/admin/buys') { await loadBuys(); setScreen('admin-buys'); }
+          else if (/^\/admin\/books\/[^/]+\/edit$/.test(location.pathname)) { const list=await loadAdminBooks(); const id=decodeURIComponent(location.pathname.split('/')[3] || ''); const item=list.find(entry=>String(entry.id)===id); if(item){prepareBookEdit(item);setScreen('admin-add');}else setScreen('admin-books'); }
           else { await loadAdminBooks(); setScreen('admin-books'); }
         } catch { setAdminSession(false); setScreen('admin-login'); }
         return;
@@ -453,6 +456,15 @@ export default function App() {
     setAdminBooks(result.books || []);
     return result.books || [];
   }
+  function prepareBookEdit(item) {
+    setEditingBookId(String(item.id));
+    setBookForm({title:item.title || '',author:item.author || '',description:item.description || '',price:(Number(item.price_kobo || 0)/100).toFixed(2).replace(/\.?0+$/,'')});
+    setCoverFile(null); setPdfFile(null); setError('');
+  }
+  function openBookEditor(item) {
+    prepareBookEdit(item);
+    go('admin-add',`/admin/books/${encodeURIComponent(item.id)}/edit`);
+  }
   async function loadBuys() {
     const result = await request('/api/admin/buys');
     const ordered = (result.buys || []).slice().sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
@@ -474,24 +486,35 @@ export default function App() {
     setError('');
     if (!bookForm.title.trim()) return setError('Enter the title.');
     if (!bookForm.author.trim()) return setError('Enter the author.');
-    if (!/^\d+$/.test(bookForm.price.trim())) return setError('Enter the price.');
-    if (!coverFile) return setError('Choose a cover picture.');
-    if (!pdfFile) return setError('Choose the book file.');
+    if (!/^\d+(?:\.\d{1,2})?$/.test(bookForm.price.trim())) return setError('Enter the price.');
+    if (!editingBookId && !coverFile) return setError('Choose a cover picture.');
+    if (!editingBookId && !pdfFile) return setError('Choose the book file.');
     const payload = new FormData();
     payload.set('title', bookForm.title.trim());
     payload.set('author', bookForm.author.trim());
     payload.set('description', bookForm.description.trim());
     payload.set('price_naira', bookForm.price.trim());
-    payload.set('cover', coverFile);
-    payload.set('book_pdf', pdfFile);
+    if (coverFile) payload.set('cover', coverFile);
+    if (pdfFile) payload.set('book_pdf', pdfFile);
     setBusy(true);
     try {
-      await request('/api/admin/books', { method:'POST', body:payload });
+      if(editingBookId) await request(`/api/admin/books/${encodeURIComponent(editingBookId)}`,{method:'PUT',body:payload});
+      else await request('/api/admin/books', { method:'POST', body:payload });
       const updated = await loadAdminBooks();
-      setBookForm({ title:'', author:'', description:'', price:'' }); setCoverFile(null); setPdfFile(null);
+      setEditingBookId(null); setBookForm({ title:'', author:'', description:'', price:'' }); setCoverFile(null); setPdfFile(null);
       setScreen('admin-books'); history.pushState({},'','/admin');
       setAdminBooks(updated);
     } catch (e) { setError(e.message || 'Something went wrong. Try again.'); }
+    finally { setBusy(false); }
+  }
+  async function deleteAdminBook() {
+    if(!editingBookId || !window.confirm('Delete this book from Learnly? It will disappear from the Store and connected My Books. Existing offline copies may remain readable until their 7-day offline period expires.'))return;
+    setError(''); setBusy(true);
+    try {
+      await request(`/api/admin/books/${encodeURIComponent(editingBookId)}`,{method:'DELETE'});
+      setEditingBookId(null); setBookForm({title:'',author:'',description:'',price:''}); setCoverFile(null); setPdfFile(null);
+      const updated=await loadAdminBooks(); setAdminBooks(updated); setScreen('admin-books'); history.pushState({},'','/admin');
+    } catch(e) { setError(e.message || 'Could not delete this book. Try again.'); }
     finally { setBusy(false); }
   }
 
@@ -748,8 +771,8 @@ export default function App() {
     content = <><header className="grid h-14 shrink-0 grid-cols-[44px_1fr_auto] items-center gap-[10px] px-3" style={{paddingTop:'env(safe-area-inset-top)'}}><Back onClick={() => { setReaderPdfData(null); setReaderKey(null); loadPurchases(); }}/><strong className="truncate text-center">{book?.title}</strong><span className={label}>{page} / {pageCount || book?.page_count || 0}</span></header><section className={cx('min-h-0 flex-1 overflow-hidden',blurred && 'reader-blurred')} onContextMenu={event=>event.preventDefault()}>{readerFallbackError && <div role="alert" className="absolute z-20 bg-[var(--color-bg)] px-3 py-2 text-sm">{readerFallbackError}</div>}{readerPdfData ? <ProtectedPdfReader encryptedPdf={readerPdfData} bookKey={readerKey} fullName={user?.full_name} phone={user?.phone} onPageChange={setReaderPage} onFallback={openImageFallback}/> : <div className={cx(card,'relative flex min-h-full flex-col gap-[14px] overflow-hidden p-[22px]')} onTouchStart={e => { e.currentTarget.dataset.x = String(e.touches[0].clientX); }} onTouchEnd={e => { const delta = Number(e.currentTarget.dataset.x) - e.changedTouches[0].clientX; if (delta > 40) setPage(p => Math.min(pageCount,p+1)); if (delta < -40) setPage(p => Math.max(1,p-1)); }}><EncryptedPageCanvas bookId={String(book?.id)} pageNumber={pages[page-1]?.page_number || page} bookKey={readerKey} fullName={user?.full_name} phone={user?.phone}/><button aria-label="Previous page" onClick={() => setPage(p => Math.max(1,p-1))} className="absolute inset-y-0 left-0 w-1/4"/><button aria-label="Next page" onClick={() => setPage(p => Math.min(pageCount,p+1))} className="absolute inset-y-0 right-0 w-1/4"/></div>}</section></>;
   }
   else if (screen === 'admin-login') content = <><Logo/><h1 className={title}>Admin</h1><Field label="Email" type="email" value={adminValues.email} onChange={e => setAdminValue('email',e.target.value)} autoComplete="username"/><Field label="Password" type="password" value={adminValues.password} onChange={e => setAdminValue('password',e.target.value)} autoComplete="current-password"/><ErrorLine>{error}</ErrorLine><div className="grow"/><Primary onClick={submitAdminLogin} disabled={busy}>{busy ? 'Please wait...' : 'Log in'}</Primary></>;
-  else if (screen === 'admin-books') content = <><header className="flex items-center justify-between"><h1 className={title}>Books</h1><Secondary onClick={adminLogout} className="h-11 min-h-11 w-auto px-4">Log out</Secondary></header>{adminBooks.length ? <div className="flex flex-col gap-4">{adminBooks.map(item => <article key={item.id} className={cx(card,'flex items-center gap-3 p-3')}><BookCover book={item} className="h-[76px] w-14 shrink-0 p-1.5 text-[10px]"/><div className="min-w-0 flex-1"><strong>{item.title}</strong><div className={label}>{item.author}</div><div className="text-[var(--size-small)] font-semibold">{money(item.price_kobo)}</div></div></article>)}</div> : <p className={label}>No books yet.</p>}<div className="mt-auto"><Primary onClick={() => { setError(''); setBookForm({title:'',author:'',description:'',price:''}); setCoverFile(null); setPdfFile(null); go('admin-add','/admin/books/new'); }}>Add book</Primary></div>{adminNav('books')}</>;
-  else if (screen === 'admin-add') content = <><Back onClick={() => showAdminBooks()}/><h1 className={title}>Add book</h1><Field label="Title" value={bookForm.title} onChange={e => setBookValue('title',e.target.value)}/><Field label="Author" value={bookForm.author} onChange={e => setBookValue('author',e.target.value)}/><label className="flex flex-col gap-[6px] text-[var(--size-small)] text-[var(--color-muted)]">Description (optional)<textarea value={bookForm.description} onChange={e => setBookValue('description',e.target.value)} className="min-h-[104px] w-full resize-y rounded-[var(--radius-button)] border border-[var(--color-borderStrong)] bg-[var(--color-surface)] p-[14px] text-[var(--size-body)] text-[var(--color-text)]"/></label><Field label="Price in naira" value={bookForm.price} onChange={e => { if (/^\d*$/.test(e.target.value)) setBookValue('price',e.target.value); }}/><label className="flex flex-col gap-[6px] text-[var(--size-small)] text-[var(--color-muted)]">Cover picture<input type="file" accept="image/*" onChange={e => setCoverFile(e.target.files?.[0] || null)} className="min-h-[var(--size-button)] w-full rounded-[var(--radius-button)] border border-[var(--color-borderStrong)] bg-[var(--color-surface)] p-[10px] text-[var(--color-text)]"/></label><label className="flex flex-col gap-[6px] text-[var(--size-small)] text-[var(--color-muted)]">Book file<input type="file" accept="application/pdf,.pdf" onChange={e => setPdfFile(e.target.files?.[0] || null)} className="min-h-[var(--size-button)] w-full rounded-[var(--radius-button)] border border-[var(--color-borderStrong)] bg-[var(--color-surface)] p-[10px] text-[var(--color-text)]"/></label><ErrorLine>{error}</ErrorLine><div className="mt-auto"><Primary onClick={publishBook} disabled={busy}>{busy ? 'Please wait...' : 'Publish book'}</Primary></div></>;
+  else if (screen === 'admin-books') content = <><header className="flex items-center justify-between"><h1 className={title}>Books</h1><Secondary onClick={adminLogout} className="h-11 min-h-11 w-auto px-4">Log out</Secondary></header>{adminBooks.length ? <div className="flex flex-col gap-4">{adminBooks.map(item => <button type="button" key={item.id} onClick={() => openBookEditor(item)} className={cx(card,'flex w-full items-center gap-3 p-3 text-left')}><BookCover book={item} className="h-[76px] w-14 shrink-0 p-1.5 text-[10px]"/><div className="min-w-0 flex-1"><strong>{item.title}</strong><div className={label}>{item.author}</div><div className="text-[var(--size-small)] font-semibold">{money(item.price_kobo)}</div></div></button>)}</div> : <p className={label}>No books yet.</p>}<div className="mt-auto"><Primary onClick={() => { setEditingBookId(null); setError(''); setBookForm({title:'',author:'',description:'',price:''}); setCoverFile(null); setPdfFile(null); go('admin-add','/admin/books/new'); }}>Add book</Primary></div>{adminNav('books')}</>;
+  else if (screen === 'admin-add') content = <><Back onClick={() => showAdminBooks()}/><h1 className={title}>{editingBookId ? 'Edit book' : 'Add book'}</h1><Field label="Title" value={bookForm.title} onChange={e => setBookValue('title',e.target.value)}/><Field label="Author" value={bookForm.author} onChange={e => setBookValue('author',e.target.value)}/><label className="flex flex-col gap-[6px] text-[var(--size-small)] text-[var(--color-muted)]">Description (optional)<textarea value={bookForm.description} onChange={e => setBookValue('description',e.target.value)} className="min-h-[104px] w-full resize-y rounded-[var(--radius-button)] border border-[var(--color-borderStrong)] bg-[var(--color-surface)] p-[14px] text-[var(--size-body)] text-[var(--color-text)]"/></label><Field label="Price in naira" value={bookForm.price} onChange={e => { if (/^\d*(?:\.\d{0,2})?$/.test(e.target.value)) setBookValue('price',e.target.value); }}/><label className="flex flex-col gap-[6px] text-[var(--size-small)] text-[var(--color-muted)]">Cover picture{editingBookId ? ' (optional; leave blank to keep current)' : ''}<input type="file" accept="image/*" onChange={e => setCoverFile(e.target.files?.[0] || null)} className="min-h-[var(--size-button)] w-full rounded-[var(--radius-button)] border border-[var(--color-borderStrong)] bg-[var(--color-surface)] p-[10px] text-[var(--color-text)]"/></label><label className="flex flex-col gap-[6px] text-[var(--size-small)] text-[var(--color-muted)]">Book file{editingBookId ? ' (optional; leave blank to keep current)' : ''}<input type="file" accept="application/pdf,.pdf" onChange={e => setPdfFile(e.target.files?.[0] || null)} className="min-h-[var(--size-button)] w-full rounded-[var(--radius-button)] border border-[var(--color-borderStrong)] bg-[var(--color-surface)] p-[10px] text-[var(--color-text)]"/></label><ErrorLine>{error}</ErrorLine><div className="mt-auto flex flex-col gap-2"><Primary onClick={publishBook} disabled={busy}>{busy ? 'Please wait...' : editingBookId ? 'Save changes' : 'Publish book'}</Primary>{editingBookId && <Secondary onClick={deleteAdminBook} disabled={busy}>Delete book</Secondary>}</div></>;
   else if (screen === 'admin-buys') content = <><header className="flex items-center justify-between"><h1 className={title}>Buys</h1><Secondary onClick={adminLogout} className="h-11 min-h-11 w-auto px-4">Log out</Secondary></header>{buys.length ? <div className="flex flex-col gap-4">{buys.map((purchase,index) => <article key={purchase.id || index} className={cx(card,'flex flex-col gap-1 p-4')}><strong>{purchase.student_name}</strong><span className={label}>{purchase.student_phone}</span><span>{purchase.book_title}</span><strong>{money(purchase.price_paid_kobo)}</strong><span className={label}>{new Date(purchase.created_at).toLocaleDateString()}</span></article>)}</div> : <p className={label}>No buys yet.</p>}{adminNav('buys')}</>;
   else content = <><Logo/><h1 className={title}>Books</h1></>;
 
