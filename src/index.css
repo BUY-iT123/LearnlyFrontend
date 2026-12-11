@@ -11,6 +11,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--color-accen
 button:disabled { cursor: default; opacity: .48; }
 .learnly-shell { width: min(100%, var(--size-screenW)); min-height: 100svh; margin: 0 auto; padding: var(--size-padTop) var(--size-padX) var(--size-padBottom); display: flex; flex-direction: column; gap: var(--size-gap); background: var(--color-bg); }
 .reader-blurred { filter: blur(18px); }
+.pin-opening-progress { height: 8px; overflow: hidden; border-radius: var(--radius-bar); background: var(--color-track); }
+.pin-opening-progress::after { content: ''; display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--gradient-accent); animation: pin-opening-progress 1.2s ease-in-out infinite alternate; }
+@keyframes pin-opening-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (min-width: 430px) { .learnly-shell { min-height: var(--size-screenH); margin: 24px auto; border: 1px solid var(--color-border); border-radius: var(--radius-card); } }
 @media (max-height: 760px) { .learnly-shell { padding-top: 28px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .pin-opening-progress { display: none; } }

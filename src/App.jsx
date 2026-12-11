@@ -230,6 +230,8 @@ export default function App() {
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [hasPin, setHasPin] = useState(false);
   const [pin, setPin] = useState('');
+  const [pinSubmitting, setPinSubmitting] = useState(false);
+  const [openingBook, setOpeningBook] = useState(false);
   const [pinFirst, setPinFirst] = useState('');
   const [pinStep, setPinStep] = useState(1);
   const [tries, setTries] = useState(5);
@@ -601,15 +603,21 @@ export default function App() {
     } catch(error) { setReaderFallbackError(error.message || 'Could not open the page-image backup.'); }
   }, [book]);
   function enterDigit(digit) {
+    if (pinSubmitting || openingBook) return;
     const savedLock = user?.id ? JSON.parse(localStorage.getItem(offlineLockKey(user.id)) || '{"until":0}') : { until:0 };
     const lockUntil = Math.max(lockedUntil, Number(savedLock.until || 0));
     if (lockUntil > Date.now()) { setLockedUntil(lockUntil); return; }
     if (pin.length >= 4 || Date.now() < lockedUntil) return;
     const updated = pin + digit;
     setPin(updated);
-    if (updated.length === 4) { setPin(''); handlePin(updated); }
+    if (updated.length === 4) {
+      setError('');
+      if (screen === 'pin-enter') setPinSubmitting(true);
+      else setPin('');
+      handlePin(updated);
+    }
   }
-  function eraseDigit() { setPin(current => current.slice(0, -1)); }
+  function eraseDigit() { if (!pinSubmitting && !openingBook) setPin(current => current.slice(0, -1)); }
   async function handlePin(value) {
     if (screen === 'pin-create') {
       if (pinStep === 1) { setPinFirst(value); setPinStep(2); return; }
@@ -623,11 +631,16 @@ export default function App() {
       }
     }
     try {
-      await downloadPurchasedBook(value);
+      await downloadPurchasedBook(value, () => {
+        setPinSubmitting(false);
+        setOpeningBook(true);
+      });
       retryPinRef.current=null;setOfflineReconnect(false);
       if(user?.id){localStorage.removeItem(offlineLockKey(user.id));setTries(5);setLockedUntil(0);}
     } catch (e) {
-      if(e.code==='OFFLINE_RECONNECT'){retryPinRef.current=value;setOfflineReconnect(true);return;}
+      setPinSubmitting(false);setOpeningBook(false);setPin('');
+      if(e.code==='SESSION_REPLACED')return;
+      if(e.code==='OFFLINE_RECONNECT'){retryPinRef.current=null;setOfflineReconnect(false);setError('Could not open the book. Try again.');return;}
       if(e.offlineWrongPin && user?.id){
         const lockKey=offlineLockKey(user.id), now=Date.now();
         const saved=JSON.parse(localStorage.getItem(lockKey) || '{"tries":5,"until":0}');
@@ -643,15 +656,16 @@ export default function App() {
         if(!left)setLockedUntil(Date.now()+15*60*1000);
         setError(left?`Wrong PIN. ${left} tries left.`:'Too many tries. Try again in 15 minutes.');return;
       }
-      setError(e.message || 'Could not open this book. Check your connection and try again.');
+      setError('Could not open the book. Try again.');
     }
   }
-  async function downloadPurchasedBook(pinValue) {
+  async function downloadPurchasedBook(pinValue, onPinAccepted = () => {}) {
     if(!book?.id)throw new Error('Choose a book from My Books first.');
     const id=String(book.id);
     let keyRecord, online=true;
     try{
       keyRecord=await request(`/api/books/${encodeURIComponent(id)}/unlock`,{method:'POST',body:JSON.stringify({pin:pinValue})});
+      onPinAccepted();
       await saveOfflineBookKey(id,keyRecord);
       if(user?.id){localStorage.setItem(offlineReadyKey(user.id),'1');localStorage.setItem(`learnly-last-clock:${id}`,String(Date.now()));}
     }catch(error){
@@ -674,6 +688,7 @@ export default function App() {
     let bookKey;
     try{bookKey=await unwrapBookKey(pinValue,keyRecord);}
     catch(error){if(!online&&error.name==='OperationError')throw Object.assign(new Error('Wrong PIN.'),{offlineWrongPin:true});throw error;}
+    if(!online)onPinAccepted();
     const cachedPdf=await readOfflineBookPdf(id);
     let encryptedPdf=null;
     if(online){
@@ -728,11 +743,15 @@ export default function App() {
     if (!retryPinRef.current) { setOfflineReconnect(false); return go('pin-enter','/pin/enter'); }
     setBusy(true);setOfflineReconnect(false);
     try {
-      await downloadPurchasedBook(retryPinRef.current);
+      await downloadPurchasedBook(retryPinRef.current, () => {
+        setPinSubmitting(false);
+        setOpeningBook(true);
+      });
       retryPinRef.current=null;
     } catch(error) {
-      if(error.code==='OFFLINE_RECONNECT')setOfflineReconnect(true);
-      else if(error.code!=='SESSION_REPLACED') { setOfflineReconnect(false);setError(error.message || 'Could not open this book. Check your connection and try again.');go('pin-enter','/pin/enter'); }
+      setPinSubmitting(false);setOpeningBook(false);setPin('');
+      if(error.code==='OFFLINE_RECONNECT') { setOfflineReconnect(false);setError('Could not open the book. Try again.');go('pin-enter','/pin/enter'); }
+      else if(error.code!=='SESSION_REPLACED') { setOfflineReconnect(false);setError('Could not open the book. Try again.');go('pin-enter','/pin/enter'); }
     } finally { setBusy(false); }
   }
 
@@ -751,7 +770,8 @@ export default function App() {
   const card = 'rounded-[var(--radius-card)] border border-[var(--color-border)] bg-[var(--color-surface)]';
   const coverGrid = books.length ? <div className="grid grid-cols-2 gap-[var(--size-gap)]">{books.map(item => <button key={item.id} onClick={() => openBook(item)} className="cursor-pointer border-0 bg-transparent p-0 text-left"> <BookCover book={item} className="h-[180px] text-[15px]"/><div className="mt-2 text-[15px] font-semibold">{item.title}</div><div className={label}>{item.author}</div><div className="text-[var(--size-small)] font-semibold">{money(item.price_kobo)}</div></button>)}</div> : <p className={label}>No books yet.</p>;
   const pinBoxes = <div className="my-3 flex justify-center gap-3" aria-label="PIN entry">{[0,1,2,3].map(i => <div key={i} className={cx('grid h-[var(--size-pinBox)] w-[var(--size-pinBox)] place-items-center rounded-[var(--radius-pinBox)] border bg-[var(--color-surface)] text-2xl', i === pin.length ? 'border-[var(--color-accentStart)]' : 'border-[var(--color-borderStrong)]')} aria-hidden="true">{i < pin.length ? '•' : ''}</div>)}</div>;
-  const keypad = <div className="mt-auto grid grid-cols-3 gap-[10px]">{['1','2','3','4','5','6','7','8','9','','0','⌫'].map((digit, i) => digit ? <Secondary key={`${digit}-${i}`} onClick={() => digit === '⌫' ? eraseDigit() : enterDigit(digit)} className="h-[var(--size-key)] min-h-0 px-1 text-[22px]" disabled={Date.now() < lockedUntil}>{digit}</Secondary> : <span key={i}/>)}</div>;
+  const pinOpeningStatus = openingBook && screen === 'pin-enter' ? <><p role="status" className={cx(label,'text-center')}>Opening your book...</p><div role="progressbar" aria-label="Opening your book" aria-valuemin="0" aria-valuemax="100" className="pin-opening-progress"/></> : null;
+  const keypad = <div className="mt-auto grid grid-cols-3 gap-[10px]">{['1','2','3','4','5','6','7','8','9','','0','⌫'].map((digit, i) => digit ? <Secondary key={`${digit}-${i}`} onClick={() => digit === '⌫' ? eraseDigit() : enterDigit(digit)} className="h-[var(--size-key)] min-h-0 px-1 text-[22px]" disabled={pinSubmitting || openingBook || Date.now() < lockedUntil}>{digit}</Secondary> : <span key={i}/>)}</div>;
   const nav = (active) => <nav className="mt-auto grid grid-cols-2 gap-[10px]" aria-label="Main navigation">{active === 'store' ? <Primary onClick={() => { go('store','/'); loadBooks(); }} className="min-h-[var(--size-nav)]">Store</Primary> : <Secondary onClick={() => { go('store','/'); loadBooks(); }} className="min-h-[var(--size-nav)]">Store</Secondary>}{active === 'library' ? <Primary onClick={loadPurchases} className="min-h-[var(--size-nav)]">My Books</Primary> : <Secondary onClick={loadPurchases} className="min-h-[var(--size-nav)]">My Books</Secondary>}</nav>;
   const adminNav = (active) => <nav className="mt-auto grid grid-cols-2 gap-[10px]" aria-label="Admin navigation">{active === 'books' ? <Primary onClick={() => showAdminBooks()} className="min-h-[var(--size-nav)]">Books</Primary> : <Secondary onClick={() => showAdminBooks()} className="min-h-[var(--size-nav)]">Books</Secondary>}{active === 'buys' ? <Primary onClick={showAdminBuys} className="min-h-[var(--size-nav)]">Buys</Primary> : <Secondary onClick={showAdminBuys} className="min-h-[var(--size-nav)]">Buys</Secondary>}</nav>;
 
@@ -764,9 +784,9 @@ export default function App() {
   else if (screen === 'payment-wait') content = paymentChannel === 'card' ? <><Logo/><div><h1 className={title}>Confirming card payment</h1><p className={cx(label,'mt-1')}>Learnly will open your book after Paystack confirms your payment.</p></div><ErrorLine>{error}</ErrorLine><div className="grow"/><Secondary onClick={retryPaymentCheck} disabled={busy}>{busy ? 'Checking...' : 'Check payment'}</Secondary></> : <><Logo/><div><h1 className={title}>Transfer to this account</h1><p className={cx(label,'mt-1')}>Use your bank app to send exactly {price}. This account is only for this book purchase.</p></div>{transfer && <div className={cx(card,'flex flex-col gap-3 p-4')}><div className="flex justify-between gap-3"><span className={label}>Bank</span><strong>{transfer.bank_name}</strong></div><div className="flex justify-between gap-3"><span className={label}>Account name</span><strong className="text-right">{transfer.account_name}</strong></div><div className="flex justify-between gap-3"><span className={label}>Account number</span><strong className="select-all text-right text-lg">{transfer.account_number}</strong></div>{transferExpiresAt && <p className={label}>Time remaining: <strong className="text-[var(--color-text)]">{formatCountdown(transferSecondsLeft)}</strong><span className="block">Account expires at {new Date(transferExpiresAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}.</span></p>}</div>}<p className={label}>After you transfer, Learnly will confirm it and open your book here. Do not send money to a different account.</p><ErrorLine>{error}</ErrorLine><div className="grow"/><Secondary onClick={retryPaymentCheck} disabled={busy}>{busy ? 'Checking...' : 'I have paid - check again'}</Secondary></>;
   else if (screen === 'done') content = <><div className="grow"/><div className="grid h-[72px] w-[72px] place-items-center rounded-[var(--radius-card)] bg-[image:var(--gradient-accent)] text-3xl text-[var(--color-onAccent)]">✓</div><div><h1 className={title}>Payment received</h1><p className={cx(label,'mt-1')}>Your book is ready to read inside Learnly.</p></div><div className={cx(card,'flex items-center gap-3 p-4')}><strong>{book?.title}</strong><span className={cx(label,'ml-auto')}>Purchased</span></div><div className="grow"/><Primary onClick={async () => { if (!hasPin) { setPinStep(1); go('pin-create','/pin/create'); } else await loadPurchases(); }}>Continue to My Books</Primary></>;
   else if (screen === 'pin-create') content = <><Logo/><div><h1 className={title}>{pinStep === 1 ? 'Create your PIN' : 'Confirm your PIN'}</h1><p className={cx(label,'mt-1')}>{pinStep === 1 ? 'You will use this PIN to open all your books.' : 'Enter it again to confirm.'}</p></div>{pinBoxes}<ErrorLine>{error}</ErrorLine>{keypad}</>;
-  else if (screen === 'pin-enter') content = <><Logo/><div><h1 className={title}>Enter your PIN</h1><p className={cx(label,'mt-1')}>Open {book?.title}.</p></div>{pinBoxes}<ErrorLine>{error}</ErrorLine>{Date.now() < lockedUntil ? <p className={label}>Too many tries. Try again in 15 minutes.</p> : <button onClick={beginReset} className="min-h-11 self-start underline underline-offset-4">Forgot PIN?</button>}{keypad}</>;
+  else if (screen === 'pin-enter') content = <><Logo/><div><h1 className={title}>Enter your PIN</h1><p className={cx(label,'mt-1')}>Open {book?.title}.</p></div>{pinBoxes}{pinOpeningStatus}<ErrorLine>{error}</ErrorLine>{Date.now() < lockedUntil ? <p className={label}>Too many tries. Try again in 15 minutes.</p> : <button onClick={beginReset} disabled={pinSubmitting || openingBook} className="min-h-11 self-start underline underline-offset-4">Forgot PIN?</button>}{keypad}</>;
   else if (screen === 'forgot') content = <><Back onClick={() => go('pin-enter','/pin/enter')}/><h1 className={title}>Reset your PIN</h1><div className={cx(card,'p-[14px]')}>Contact us and we will help you reset your PIN.</div><div className="grow"/><Primary onClick={contactSupport}>Contact support</Primary></>;
-  else if (screen === 'library') content = <><Logo/><div><h1 className={title}>My Books</h1><p className={cx(label,'mt-1')}>Read them anytime, even without data.</p></div>{purchases.length ? <div className="flex flex-col gap-4">{purchases.map(p => { const item = p.book || books.find(b => String(b.id) === String(p.book_id)); if (!item) return null; return <div key={p.id || item.id} className={cx(card,'flex items-center gap-3 p-3')}><BookCover book={item} className="h-[76px] w-14 shrink-0 p-1.5 text-[10px]"/><div className="min-w-0 flex-1"><strong>{item.title}</strong><div className={label}>{item.author}</div><div className="text-xs text-[var(--color-muted)]">Read inside Learnly</div></div><Primary onClick={() => { setBook(item); setPin(''); setTries(5); setLockedUntil(0); go('pin-enter','/pin/enter'); }} className="h-11 min-h-11 w-[84px] px-2 text-[var(--size-small)]">Open</Primary></div>; })}</div> : <><p className={label}>You have no books yet.</p><Secondary onClick={() => { go('store','/'); loadBooks(); }}>Go to Store</Secondary></>}{nav('library')}</>;
+  else if (screen === 'library') content = <><Logo/><div><h1 className={title}>My Books</h1><p className={cx(label,'mt-1')}>Read them anytime, even without data.</p></div>{purchases.length ? <div className="flex flex-col gap-4">{purchases.map(p => { const item = p.book || books.find(b => String(b.id) === String(p.book_id)); if (!item) return null; return <div key={p.id || item.id} className={cx(card,'flex items-center gap-3 p-3')}><BookCover book={item} className="h-[76px] w-14 shrink-0 p-1.5 text-[10px]"/><div className="min-w-0 flex-1"><strong>{item.title}</strong><div className={label}>{item.author}</div><div className="text-xs text-[var(--color-muted)]">Read inside Learnly</div></div><Primary onClick={() => { setBook(item); setPin(''); setPinSubmitting(false); setOpeningBook(false); setTries(5); setLockedUntil(0); go('pin-enter','/pin/enter'); }} className="h-11 min-h-11 w-[84px] px-2 text-[var(--size-small)]">Open</Primary></div>; })}</div> : <><p className={label}>You have no books yet.</p><Secondary onClick={() => { go('store','/'); loadBooks(); }}>Go to Store</Secondary></>}{nav('library')}</>;
   else if (screen === 'reader') {
     content = <><header className="grid h-14 shrink-0 grid-cols-[44px_1fr_auto] items-center gap-[10px] px-3" style={{paddingTop:'env(safe-area-inset-top)'}}><Back onClick={() => { setReaderPdfData(null); setReaderKey(null); loadPurchases(); }}/><strong className="truncate text-center">{book?.title}</strong><span className={label}>{page} / {pageCount || book?.page_count || 0}</span></header><section className={cx('min-h-0 flex-1 overflow-hidden',blurred && 'reader-blurred')} onContextMenu={event=>event.preventDefault()}>{readerFallbackError && <div role="alert" className="absolute z-20 bg-[var(--color-bg)] px-3 py-2 text-sm">{readerFallbackError}</div>}{readerPdfData ? <ProtectedPdfReader encryptedPdf={readerPdfData} bookKey={readerKey} fullName={user?.full_name} phone={user?.phone} onPageChange={setReaderPage} onFallback={openImageFallback}/> : <div className={cx(card,'relative flex min-h-full flex-col gap-[14px] overflow-hidden p-[22px]')} onTouchStart={e => { e.currentTarget.dataset.x = String(e.touches[0].clientX); }} onTouchEnd={e => { const delta = Number(e.currentTarget.dataset.x) - e.changedTouches[0].clientX; if (delta > 40) setPage(p => Math.min(pageCount,p+1)); if (delta < -40) setPage(p => Math.max(1,p-1)); }}><EncryptedPageCanvas bookId={String(book?.id)} pageNumber={pages[page-1]?.page_number || page} bookKey={readerKey} fullName={user?.full_name} phone={user?.phone}/><button aria-label="Previous page" onClick={() => setPage(p => Math.max(1,p-1))} className="absolute inset-y-0 left-0 w-1/4"/><button aria-label="Next page" onClick={() => setPage(p => Math.min(pageCount,p+1))} className="absolute inset-y-0 right-0 w-1/4"/></div>}</section></>;
   }
