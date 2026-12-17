@@ -219,7 +219,7 @@ function EncryptedPageCanvas({ bookId, pageNumber, bookKey, fullName, phone }) {
 
 export default function App() {
   const initialPath = window.location.pathname;
-  const [screen, setScreen] = useState(initialPath.startsWith('/admin') ? 'admin-login' : initialPath === '/signup' ? 'signup' : 'login');
+  const [screen, setScreen] = useState(initialPath.startsWith('/admin') ? 'admin-login' : initialPath === '/signup' ? 'signup' : initialPath === '/get-app' ? 'app-download' : 'login');
   const [user, setUser] = useState(null);
   const [books, setBooks] = useState([]);
   const [purchases, setPurchases] = useState([]);
@@ -308,6 +308,7 @@ export default function App() {
         return;
       }
       if (path === '/signup') setScreen('signup');
+      else if (path === '/get-app') setScreen('app-download');
       else if (path === '/login') setScreen('login');
       else if (path === '/library') loadPurchases();
       else if (path === '/') { setScreen('store'); loadBooks(); }
@@ -340,6 +341,7 @@ export default function App() {
           setPurchaseRef(ref);
           await waitForPayment(ref);
         } else if (location.pathname === '/signup') setScreen('signup');
+        else if (location.pathname === '/get-app') setScreen('app-download');
         else if (location.pathname === '/library') {
           const list = await request('/api/purchases'); setPurchases(list.purchases || []); setScreen('library');
         } else setScreen('store');
@@ -351,7 +353,8 @@ export default function App() {
           setBooks(JSON.parse(localStorage.getItem('learnly-offline-books') || '[]'));
           setPurchases(JSON.parse(localStorage.getItem('learnly-offline-purchases') || '[]'));
           setScreen('library');
-        } else if (location.pathname !== '/signup') setScreen('login');
+        } else if (location.pathname === '/get-app') setScreen('app-download');
+        else if (location.pathname !== '/signup') setScreen('login');
       }
     })();
   }, []);
@@ -440,7 +443,9 @@ export default function App() {
     setBusy(true);
     try {
       const result = await request(`/api/auth/${kind}`, { method: 'POST', body: JSON.stringify(values) });
-      setUser(result.user); setHasPin(Boolean(result.has_pin)); await loadBooks(); go('store', '/');
+      setUser(result.user); setHasPin(Boolean(result.has_pin)); await loadBooks();
+      if(kind==='signup')go('app-download','/get-app');
+      else go('store', '/');
     } catch (e) { setError(e.status === 401 ? 'Email or password is wrong.' : e.message || 'Check your connection and try again.'); }
     finally { setBusy(false); }
   }
@@ -776,8 +781,9 @@ export default function App() {
   const adminNav = (active) => <nav className="mt-auto grid grid-cols-2 gap-[10px]" aria-label="Admin navigation">{active === 'books' ? <Primary onClick={() => showAdminBooks()} className="min-h-[var(--size-nav)]">Books</Primary> : <Secondary onClick={() => showAdminBooks()} className="min-h-[var(--size-nav)]">Books</Secondary>}{active === 'buys' ? <Primary onClick={showAdminBuys} className="min-h-[var(--size-nav)]">Buys</Primary> : <Secondary onClick={showAdminBuys} className="min-h-[var(--size-nav)]">Buys</Secondary>}</nav>;
 
   let content;
-  if (screen === 'signup') content = <><Logo/><h1 className={title}>Create your account</h1><Field label="Full name" value={values.full_name} onChange={e => setValue('full_name',e.target.value)} autoComplete="name"/><Field label="Email" type="email" value={values.email} onChange={e => setValue('email',e.target.value)} autoComplete="email"/><Field label="Phone number" type="tel" value={values.phone} onChange={e => setValue('phone',e.target.value)} autoComplete="tel"/><Field label="Password" type="password" value={values.password} onChange={e => setValue('password',e.target.value)} autoComplete="new-password"/><ErrorLine>{error}</ErrorLine><div className="grow"/><Primary onClick={() => submitAccount('signup')} disabled={busy}>{busy ? 'Please wait...' : 'Create account'}</Primary><button onClick={() => go('login','/login')} className="min-h-11 self-start text-left underline underline-offset-4">I already have an account</button></>;
-  else if (screen === 'login') content = <><Logo/><h1 className={title}>Welcome back</h1><Field label="Email" type="email" value={values.email} onChange={e => setValue('email',e.target.value)} autoComplete="email"/><Field label="Password" type="password" value={values.password} onChange={e => setValue('password',e.target.value)} autoComplete="current-password"/><ErrorLine>{error}</ErrorLine><div className="grow"/><Primary onClick={() => submitAccount('login')} disabled={busy}>{busy ? 'Please wait...' : 'Log in'}</Primary><button onClick={() => go('signup','/signup')} className="min-h-11 self-start text-left underline underline-offset-4">Create an account</button></>;
+  if (screen === 'signup') content = <><Logo/><h1 className={title}>Create your account</h1><Field label="Full name" value={values.full_name} onChange={e => setValue('full_name',e.target.value)} autoComplete="name"/><Field label="Email" type="email" value={values.email} onChange={e => setValue('email',e.target.value)} autoComplete="email"/><Field label="Phone number" type="tel" value={values.phone} onChange={e => setValue('phone',e.target.value)} autoComplete="tel"/><Field label="Password" type="password" value={values.password} onChange={e => setValue('password',e.target.value)} autoComplete="new-password"/><ErrorLine>{error}</ErrorLine><button onClick={() => go('app-download','/get-app')} className="min-h-11 self-start text-left underline underline-offset-4">Get the Learnly Android app</button><div className="grow"/><Primary onClick={() => submitAccount('signup')} disabled={busy}>{busy ? 'Please wait...' : 'Create account'}</Primary><button onClick={() => go('login','/login')} className="min-h-11 self-start text-left underline underline-offset-4">I already have an account</button></>;
+  else if (screen === 'login') content = <><Logo/><h1 className={title}>Welcome back</h1><Field label="Email" type="email" value={values.email} onChange={e => setValue('email',e.target.value)} autoComplete="email"/><Field label="Password" type="password" value={values.password} onChange={e => setValue('password',e.target.value)} autoComplete="current-password"/><ErrorLine>{error}</ErrorLine><button onClick={() => go('app-download','/get-app')} className="min-h-11 self-start text-left underline underline-offset-4">Get the Learnly Android app</button><div className="grow"/><Primary onClick={() => submitAccount('login')} disabled={busy}>{busy ? 'Please wait...' : 'Log in'}</Primary><button onClick={() => go('signup','/signup')} className="min-h-11 self-start text-left underline underline-offset-4">Create an account</button></>;
+  else if (screen === 'app-download') content = <><Logo/><h1 className={title}>Get the Learnly app</h1><p className={label}>Read your books in the Learnly Android app.</p><a href="/app-debug.apk" download className="flex min-h-[var(--size-button)] w-full items-center justify-center rounded-[var(--radius-button)] bg-[image:var(--gradient-accent)] px-4 font-bold text-[var(--color-onAccent)]">Download for Android</a><div className={cx(card,'p-4 text-center text-[var(--color-muted)]')}>iPhone app coming soon</div><div className="grow"/><Primary onClick={() => { if(user){go('store','/');loadBooks();}else go('login','/login'); }}>{user ? 'Continue to Learnly' : 'Back to log in'}</Primary></>;
   else if (screen === 'store') content = <><Logo/><div><h1 className={title}>Books</h1><p className={cx(label,'mt-1')}>Pick a book to read.</p></div>{catalogLoading ? <div className="grid grid-cols-2 gap-4">{[0,1,2,3].map(i => <div key={i} className={cx(card,'h-[230px] animate-pulse')}/>)}</div> : catalogError ? <div className="flex flex-col gap-4"><ErrorLine>Check your connection and try again.</ErrorLine><Secondary onClick={loadBooks}>Try again</Secondary></div> : coverGrid}{nav('store')}</>;
   else if (screen === 'book') content = <><Back onClick={() => go('store','/')}/>{book && <BookCover book={book} className="h-[300px] p-[18px] text-[26px]"/>}<div><h1 className={title}>{book?.title}</h1><p className={cx(label,'mt-1')}>Written by {book?.author}</p>{book?.description && <p className="mt-4">{book.description}</p>}</div><div className="grow"/><div className="flex items-center justify-between"><span className={label}>Price</span><strong className="text-[22px]">{price}</strong></div><Primary onClick={() => purchases.some(p => String(p.book_id) === String(book?.id)) ? loadPurchases() : go('pay',`/pay/${book?.id}`)}>{purchases.some(p => String(p.book_id) === String(book?.id)) ? 'Open in My Books' : 'Buy book'}</Primary></>;
   else if (screen === 'pay') content = <><Back onClick={() => go('book',`/book/${book?.id}`)}/><h1 className={title}>Pay to download</h1><div className={cx(card,'flex items-center gap-3 p-[14px]')}>{book && <BookCover book={book} className="h-[88px] w-16 shrink-0 p-1.5 text-[11px]"/>}<div><strong>{book?.title}</strong><div className={label}>Written by {book?.author}</div></div></div><div className={cx(card,'flex flex-col gap-3 p-4')}><div className="flex justify-between"><span className={label}>Book</span><span>{price}</span></div><div className="h-px w-full bg-[var(--color-border)]"/><div className="flex justify-between text-lg font-bold"><span>Total</span><span>{price}</span></div></div><p className={label}>Pay once by bank transfer. Paystack will give you a temporary account for this book.</p><ErrorLine>{error}</ErrorLine><div className="grow"/><Primary onClick={startPayment} disabled={busy}>{busy ? 'Please wait...' : `Pay ${price}`}</Primary></>;
